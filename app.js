@@ -1,6 +1,6 @@
 // קום!: לקוח PWA.
 import { $, el, icon, toast, haptic, pad2, fmtRel } from './js/ui.js';
-import { loadStore, saveStore, todayStr, computeStreak, nextAlarm, TASK_ORDER, resolveRandomTasks } from './js/store.js';
+import { loadStore, saveStore, todayStr, computeStreak, nextAlarm, TASK_ORDER, drawRandomTask } from './js/store.js';
 import { RUNNERS, TASK_INFO, openCamera, stopStream, grabSquare, thumbOf, cameraErrorText } from './js/tasks.js';
 import { SOUNDS, soundById } from './js/sounds.js';
 import { signature } from './js/brush-logic.js';
@@ -339,7 +339,7 @@ function renderSettings() {
     el('div', {}, el('p', { class: store.brushRef ? 'ok' : 'note' }, store.brushRef ? 'נשמרה תמונת ייחוס' : 'עוד לא צולמה תמונה.'),
       el('div', { style: 'margin-top:8px' }, btn('ghost sm', store.brushRef ? 'צלם מחדש' : 'צלם עכשיו', openRefCam, false, 'camera')))));
   const t = $('setTry'); t.textContent = '';
-  for (const k of TASK_ORDER) t.append(el('button', { onclick: () => { goBack(); setTimeout(() => startRing('demo', { demo: true, tasks: [k] }), 280); } }, TASK_INFO[k].name));
+  for (const k of [...TASK_ORDER, 'random']) t.append(el('button', { onclick: () => { goBack(); setTimeout(() => startRing('demo', { demo: true, tasks: [k] }), 280); } }, TASK_INFO[k].name));
   const i = $('setInfo'); i.textContent = '';
   for (const [k, v] of [['גרסה', CFG.VERSION], ['אזור זמן', TZ], ['מכשיר', store.deviceId.slice(0, 8)], ['שרת', apiReady() ? 'מחובר' : 'לא מחובר'], ['מותקן', standalone ? 'כן' : 'לא']]) i.append(el('div', { class: 'kv' }, el('span', {}, k), el('span', { dir: 'auto' }, v)));
 }
@@ -431,16 +431,27 @@ document.addEventListener('pointerdown', () => { if (actx && actx.state === 'sus
 $('ringSound').addEventListener('click', () => { audio.ensure(); $('ringSound').hidden = true; });
 
 // ---------- צלצול ----------
-let ringState = null, clockTimer = null, snoozeTimer = null;
+let ringState = null, clockTimer = null, snoozeTimer = null, demoRandom = null;
 const tickRingClock = () => { const d = new Date(); $('ringClock').textContent = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
 
 function startRing(alarmId, { demo = false, tasks = null } = {}) {
   if (ringState) return;
   const saved = store.alarms.find((a) => a.id === alarmId);
   let alarm = demo ? { id: 'demo', label: 'בדיקה', tasks: tasks || ['math'], reps: Math.min(3, saved?.reps || 3), level: saved?.level || 2, snooze: 5 } : saved || { id: alarmId, label: '', tasks: ['math'], reps: 10, snooze: 0, level: 2 };
-  alarm = resolveRandomTasks(alarm, store);
-  ringState = { alarm, startedAt: Date.now(), demo, cleanup: [], stepIdx: 0, snoozes: 0 };
-  $('ringLabel').textContent = alarm.label || '';
+  const random = alarm.tasks?.includes('random');
+  if (random) {
+    let pick;
+    if (demo) { demoRandom = pick = drawRandomTask(store, demoRandom); }
+    else {
+      const rotations = store.randomRotations || {};
+      pick = drawRandomTask(store, Object.hasOwn(rotations, alarmId) ? rotations[alarmId] : null);
+      store.randomRotations = Object.fromEntries(store.alarms.filter((a) => a.tasks?.includes('random')).map((a) => [a.id, a.id === alarmId ? pick : rotations[a.id] ?? null]));
+      save();
+    }
+    alarm = { ...alarm, tasks: [pick.last] };
+  }
+  ringState = { alarm, random, startedAt: Date.now(), demo, cleanup: [], stepIdx: 0, snoozes: 0 };
+  $('ringLabel').textContent = !saved && !demo ? 'השעון הזה לא נמצא במכשיר. עוברים לחשבון.' : alarm.label || '';
   $('ring').classList.remove('calm');
   $('ring').hidden = false; $('ring').classList.remove('enter'); void $('ring').offsetWidth; $('ring').classList.add('enter');
   tickRingClock(); clockTimer = setInterval(tickRingClock, 1000);
@@ -454,7 +465,7 @@ async function runStep() {
   const tasks = rs.alarm.tasks;
   if (rs.stepIdx >= tasks.length) return finishRing();
   const t = tasks[rs.stepIdx];
-  $('ringStep').textContent = tasks.length > 1 ? `משימה ${rs.stepIdx + 1} מתוך ${tasks.length}` : '';
+  $('ringStep').textContent = rs.random ? `נבחר באקראי: ${TASK_INFO[t].name}` : tasks.length > 1 ? `משימה ${rs.stepIdx + 1} מתוך ${tasks.length}` : '';
   const ctx = { alarm: rs.alarm, store, audio, cleanup: (f) => rs.cleanup.push(f), announce: () => {} };
   await RUNNERS[t]($('task'), ctx);
   if (ringState !== rs || rs.paused) return;
