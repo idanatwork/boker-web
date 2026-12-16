@@ -3,11 +3,25 @@ export const todayStr = (d = new Date()) => `${d.getFullYear()}-${String(d.getMo
 const LEGACY = { math: ['math'], mantra: ['mantra'], both: ['math', 'mantra'] };
 export const TASK_ORDER = ['math', 'pushups', 'mantra', 'brush', 'bed', 'sky'];
 
-// "אקראי": בזמן הצלצול נבחרת משימה אחת מהקיימות. משימות שדורשות תמונת ייחוס נכללות רק אם יש תמונה.
-export function resolveRandomTasks(alarm, st, rnd = Math.random) {
-  if (!alarm.tasks || !alarm.tasks.includes('random')) return alarm;
+// Shuffle the eligible tasks into a bag; draw each task once before refilling.
+export function drawRandomTask(st, previous, rnd = Math.random) {
   const pool = TASK_ORDER.filter((k) => !(k === 'bed' && !st.bedRef) && !(k === 'brush' && !st.brushRef));
-  return { ...alarm, tasks: [pool[Math.min(pool.length - 1, Math.floor(rnd() * pool.length))]] };
+  const key = pool.join(',');
+  let remaining = previous?.key === key && Array.isArray(previous.remaining) ? previous.remaining.filter((k) => pool.includes(k)) : [];
+  if (!remaining.length) {
+    remaining = [...pool];
+    for (let i = remaining.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [remaining[i], remaining[j]] = [remaining[j], remaining[i]];
+    }
+    // Keep the last task from the previous bag from repeating across the boundary.
+    if (remaining[0] === previous?.last && remaining.length > 1) {
+      const j = 1 + Math.floor(rnd() * (remaining.length - 1));
+      [remaining[0], remaining[j]] = [remaining[j], remaining[0]];
+    }
+  }
+  const [last, ...rest] = remaining;
+  return { key, last, remaining: rest };
 }
 
 export function migrate(s) {

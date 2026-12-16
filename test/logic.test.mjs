@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { makeCounter } from '../js/pushups-logic.js';
 import { signature, similarity } from '../js/brush-logic.js';
-import { resolveRandomTasks, TASK_ORDER } from '../js/store.js';
+import { drawRandomTask, TASK_ORDER } from '../js/store.js';
 
 // שכיבות סמיכה: סינוס עם רעש, 10 חזרות, 15fps
 function run(reps, { amp = 0.06, noise = 0.004, periodMs = 1800, seed = 1 } = {}) {
@@ -32,17 +32,27 @@ assert.ok(similarity(ref, signature(sceneA(-25, 2))) > 0.7, 'darker + shifted');
 assert.ok(similarity(ref, signature(sceneB())) < 0.5, 'different scene');
 console.log('logic tests passed');
 
-// אקראי: בוחר משימה אחת, ומדלג על משימות שחסרה להן תמונת ייחוס
-{
-  const al = { tasks: ['random'] };
-  assert.deepEqual(resolveRandomTasks({ tasks: ['math'] }, {}).tasks, ['math']);
-  const seen = new Set();
-  for (let i = 0; i < 6; i++) seen.add(resolveRandomTasks(al, {}, () => i / 6).tasks[0]);
-  assert.ok(!seen.has('bed') && !seen.has('brush'));
-  assert.ok(seen.size === 4);
-  const full = new Set();
-  for (let i = 0; i < 6; i++) full.add(resolveRandomTasks(al, { bedRef: 1, brushRef: 1 }, () => i / 6).tasks[0]);
-  assert.deepEqual([...full].sort(), [...TASK_ORDER].sort());
-  assert.equal(resolveRandomTasks(al, {}, () => 0.9999999).tasks.length, 1);
-  console.log('ok random task');
+// Random mode exhausts the eligible tasks, then reshuffles without a repeat at the boundary.
+for (const [store, expected] of [
+  [{}, ['math', 'pushups', 'mantra', 'sky']],
+  [{ brushRef: 1 }, ['math', 'pushups', 'mantra', 'brush', 'sky']],
+  [{ bedRef: 1, brushRef: 1 }, TASK_ORDER],
+]) {
+  let prev;
+  for (let round = 0; round < 6; round++) {
+    const seen = [];
+    for (let i = 0; i < expected.length; i++) {
+      const next = drawRandomTask(store, prev, () => round % 2 ? 0 : .9999);
+      assert.notEqual(next.last, prev?.last, 'no immediate repeat, including at refill');
+      seen.push(next.last);
+      prev = JSON.parse(JSON.stringify(next)); // same state on relaunch
+    }
+    assert.deepEqual(seen.sort(), [...expected].sort());
+  }
 }
+const before = drawRandomTask({}, null, () => .9999);
+const after = drawRandomTask({ bedRef: 1 }, before, () => .9999);
+assert.ok([after.last, ...after.remaining].includes('bed'));
+assert.notEqual(after.last, before.last);
+assert.ok(![after.last, ...after.remaining].includes('brush'));
+console.log('ok random rotation');
