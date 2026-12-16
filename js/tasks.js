@@ -1,5 +1,5 @@
 // משימות כיבוי. כל משימה מקבלת קופסה ו-ctx ומחזירה Promise שנפתר בהצלחה.
-// ctx: { alarm, cleanup(fn), audio:{ensure,mute}, store, announce(text), step }
+// ctx: { alarm, cleanup(fn), audio:{ensure,mute,beginMic,endMic}, store, announce(text), step }
 import { el, icon, haptic } from './ui.js';
 import { makeCounter } from './pushups-logic.js';
 import { signature, similarity, BRUSH_THRESHOLD } from './brush-logic.js';
@@ -83,53 +83,91 @@ export function mathTask(box, ctx) {
 export function mantraTask(box, ctx) {
   return new Promise((resolve) => {
     const NEED = 3;
-    const bar = el('i'); const hint = el('p', { class: 'note', 'aria-live': 'polite' }, 'לחץ על התחל ואמור בקול רם. הצליל יושתק כשתתחיל.');
+    const bar = el('i'); const hint = el('p', { class: 'note', 'aria-live': 'polite' }, 'הפעל את המיקרופון ואמור מודה אני בקול. הצלצול יושתק בזמן ההאזנה.');
     const meter = el('div', { class: 'prog', 'aria-hidden': 'true' }, el('i')); const lvl = meter.firstChild; lvl.style.opacity = '.45';
-    const start = el('button', { class: 'primary big' }, icon('mic'), 'התחל');
-    const alt = el('button', { class: 'ghost', hidden: true }, 'המיקרופון לא עובד, עבור לחשבון');
+    const start = el('button', { class: 'primary big' }, icon('mic'), 'הפעל מיקרופון');
+    const alt = el('button', { class: 'ghost', hidden: true }, 'מעבר למשימת חשבון');
     box.textContent = '';
     box.append(el('p', { class: 'task-title' }, 'אמור בקול רם'),
       el('div', { class: 'mantra' }, 'מוֹדֶה אֲנִי לְפָנֶיךָ מֶלֶךְ חַי וְקַיָּם, שֶׁהֶחֱזַרְתָּ בִּי נִשְׁמָתִי בְּחֶמְלָה, רַבָּה אֱמוּנָתֶךָ.'),
       el('div', { class: 'prog' }, bar), meter, hint, start, alt);
-    alt.addEventListener('click', async () => { ctx.audio.mute(false); await mathTask(box, ctx); resolve(); });
+    let attempt = null, pendingPermission = false, closed = false;
+    function stop() {
+      const a = attempt;
+      if (!a) return;
+      attempt = null;
+      clearTimeout(a.timer); cancelAnimationFrame(a.frame);
+      try { a.src?.disconnect(); } catch { /* */ }
+      stopStream(a.stream);
+      ctx.audio.endMic();
+    }
+    function fail(text) {
+      stop(); hint.textContent = text; hint.classList.add('bad');
+      start.hidden = false; start.disabled = pendingPermission; alt.hidden = false;
+    }
+    ctx.cleanup(() => { closed = true; stop(); });
+    alt.addEventListener('click', async () => {
+      closed = true; stop(); await mathTask(box, ctx); resolve();
+    });
     start.addEventListener('click', async () => {
-      start.disabled = true; hint.textContent = 'מבקש גישה למיקרופון...';
-      // iOS: חייבים ליצור ולהפעיל את ה-AudioContext בתוך הלחיצה, לפני ההמתנה להרשאה
-      let ac;
-      try { ac = ctx.audio.ensure(); ac.resume?.().catch(() => {}); } catch { /* */ }
-      let stream;
-      try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true } }); }
-      catch { hint.textContent = 'אין גישה למיקרופון. אפשר לאשר אותה בהגדרות ולנסות שוב.'; hint.classList.add('bad'); start.disabled = false; alt.hidden = false; return; }
-      ctx.audio.mute(true);
-      if (!ac) ac = ctx.audio.ensure();
-      try { await ac.resume(); } catch { /* */ }
-      const src = ac.createMediaStreamSource(stream), an = ac.createAnalyser(); an.fftSize = 2048; an.smoothingTimeConstant = 0; src.connect(an);
-      const buf = new Float32Array(an.fftSize);
-      let cancelled = false, loud = 0, last = performance.now(), t0 = last, floor = Infinity, peak = 0, frames = 0;
-      ctx.cleanup(() => { cancelled = true; stopStream(stream); });
-      start.hidden = true; hint.classList.remove('bad'); hint.textContent = 'מקשיב... דבר בקול רם';
-      let warned = false;
-      const loop = () => {
-        if (cancelled) return;
+      if (closed || attempt || pendingPermission) return;
+      start.disabled = true; alt.hidden = true; bar.style.width = lvl.style.width = '0%';
+      hint.classList.remove('bad'); hint.textContent = 'אם מופיעה בקשת גישה למיקרופון, לחץ על ״אפשר״.';
+      const a = attempt = {};
+      if (!navigator.mediaDevices?.getUserMedia) {
+        fail('המיקרופון לא זמין כאן. אפשר לפתוח את האתר ב-Safari או לעבור לחשבון.'); return;
+      }
+      try {
+        // Switch out of playback mode and resume Web Audio within the tap, before waiting for permission.
+        const ac = ctx.audio.beginMic();
+        pendingPermission = true;
+        a.timer = setTimeout(() => fail('עדיין אין גישה למיקרופון. אם מופיעה בקשת הרשאה, אשר אותה ונסה שוב, או עבור לחשבון.'), 12000);
+        let stream;
+        try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+        finally { pendingPermission = false; if (!closed && !attempt) start.disabled = false; }
+        if (attempt !== a) { stopStream(stream); return; }
+        clearTimeout(a.timer); a.stream = stream;
+        for (const track of stream.getAudioTracks()) {
+          track.addEventListener('ended', () => {
+            if (attempt === a) fail('המיקרופון התנתק. אפשר לנסות שוב או לעבור לחשבון.');
+          }, { once: true });
+        }
+        // Do not wait on resume(): on some devices it can stay pending instead of rejecting.
         if (ac.state !== 'running') ac.resume().catch(() => {});
-        an.getFloatTimeDomainData(buf);
-        let s = 0; for (const v of buf) s += v * v;
-        const rms = Math.sqrt(s / buf.length), now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now; frames++;
-        peak = Math.max(peak, rms);
-        if (frames > 5 && frames < 40) floor = Math.min(floor, rms);
-        const thr = Math.max(0.012, (isFinite(floor) ? floor : 0) * 2.5);
-        lvl.style.width = Math.min(100, (rms / (thr * 3)) * 100) + '%';
-        if (frames >= 20) {
-          if (rms > thr) loud += dt; else loud = Math.max(0, loud - dt * 0.25);
+        const src = a.src = ac.createMediaStreamSource(stream), an = ac.createAnalyser();
+        an.fftSize = 2048; an.smoothingTimeConstant = 0; src.connect(an);
+        const buf = new Float32Array(an.fftSize);
+        let loud = 0, last = performance.now(), peak = 0, floor = Infinity;
+        const settleUntil = last + 300;
+        start.hidden = true; hint.textContent = 'מקשיב... אמור מודה אני בקול רגיל.';
+        a.timer = setTimeout(() => {
+          if (ac.state !== 'running' || peak < 0.001) fail('לא נקלט קול. אפשר להפעיל שוב את המיקרופון או לעבור לחשבון.');
+          else fail('נקלט קול, אבל לא מספיק כדי לסיים. אפשר לנסות שוב או לעבור לחשבון.');
+        }, 15000);
+        const loop = () => {
+          if (attempt !== a) return;
+          an.getFloatTimeDomainData(buf);
+          let s = 0; for (const v of buf) s += v * v;
+          const rms = Math.sqrt(s / buf.length), now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
+          last = now; peak = Math.max(peak, rms);
+          if (now < settleUntil) floor = Math.min(floor, rms);
+          const threshold = Math.max(0.007, Math.min(0.02, floor * 2.5));
+          lvl.style.width = Math.min(100, (rms / (threshold * 3)) * 100) + '%';
+          if (now >= settleUntil) {
+            if (ac.state === 'running' && rms > threshold) loud += dt;
+            else loud = Math.max(0, loud - dt * 0.25);
+          }
           bar.style.width = Math.min(100, (loud / NEED) * 100) + '%';
-          if (loud >= NEED) { stopStream(stream); src.disconnect(); ctx.audio.mute(false); box.textContent = ''; resolve(); return; }
-        }
-        if (!warned && now - t0 > 4000 && peak < 0.0005) {
-          warned = true; hint.classList.add('bad'); hint.textContent = 'לא נקלט שום צליל מהמיקרופון. בדוק שהמיקרופון לא חסום, או עבור לחשבון.'; alt.hidden = false;
-        }
-        requestAnimationFrame(loop);
-      };
-      loop();
+          if (loud >= NEED) { stop(); box.textContent = ''; resolve(); return; }
+          a.frame = requestAnimationFrame(loop);
+        };
+        a.frame = requestAnimationFrame(loop);
+      } catch (e) {
+        if (attempt !== a) return;
+        if (e?.name === 'NotAllowedError' || e?.name === 'SecurityError') fail('הגישה למיקרופון לא אושרה. אפשר לנסות שוב או לעבור לחשבון.');
+        else if (e?.name === 'NotFoundError' || e?.name === 'NotReadableError') fail('המיקרופון לא זמין. אם אפליקציה אחרת משתמשת בו, סגור אותה ונסה שוב.');
+        else fail('לא הצלחנו להפעיל את המיקרופון. אפשר לנסות שוב או לעבור לחשבון.');
+      }
     });
   });
 }

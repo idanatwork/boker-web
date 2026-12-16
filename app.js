@@ -388,8 +388,13 @@ function silentWavUrl() {
   v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
   return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
 }
+let capturingMic = false;
+function setAudioMode(type) {
+  try { if (navigator.audioSession) navigator.audioSession.type = type; } catch { /* */ }
+}
 function unlockAudio() {
-  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* */ }
+  if (capturingMic) return;
+  setAudioMode('playback');
   try {
     if (!keepEl) { keepEl = new Audio(silentWavUrl()); keepEl.loop = true; keepEl.setAttribute('playsinline', ''); keepEl.volume = 0.01; }
     keepEl.play().catch(() => {});
@@ -397,6 +402,18 @@ function unlockAudio() {
 }
 const audio = {
   ensure() { unlockAudio(); actx ||= new (window.AudioContext || window.webkitAudioContext)(); if (actx.state !== 'running') actx.resume().catch(() => {}); return actx; },
+  beginMic() {
+    capturingMic = true; muted = true;
+    try { keepEl?.pause(); } catch { /* */ }
+    setAudioMode('play-and-record');
+    return this.ensure();
+  },
+  endMic() {
+    if (!capturingMic) return;
+    capturingMic = false; muted = false;
+    setAudioMode('playback');
+    if (beepTimer) unlockAudio();
+  },
   mute(m) { muted = m; },
 };
 function beep() {
